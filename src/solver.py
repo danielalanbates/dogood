@@ -600,6 +600,33 @@ class Solver:
 
     def _check_existing_prs(self, owner: str, repo: str, issue_number: int) -> str | None:
         """Check if open PRs already address this issue. Returns PR URL or None."""
+        # GitHub tracks closing references in PR bodies and manual links too.
+        query = """
+        query($owner: String!, $repo: String!, $number: Int!) {
+          repository(owner: $owner, name: $repo) {
+            issue(number: $number) {
+              closedByPullRequestsReferences(first: 1, includeClosedPrs: false) {
+                nodes { url }
+              }
+            }
+          }
+        }
+        """
+        try:
+            result = subprocess.run(
+                ["gh", "api", "graphql", "-f", f"query={query}",
+                 "-f", f"owner={owner}", "-f", f"repo={repo}", "-F", f"number={issue_number}"],
+                capture_output=True, text=True, timeout=15,
+            )
+            if result.returncode == 0:
+                issue = json.loads(result.stdout)["data"]["repository"]["issue"]
+                links = issue["closedByPullRequestsReferences"]["nodes"]
+                if links:
+                    return links[0]["url"]
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+            # Older GitHub Enterprise versions may not support this field.
+            pass
+
         try:
             # Search open PRs mentioning this issue number
             result = subprocess.run(
@@ -611,11 +638,9 @@ class Solver:
             if result.returncode != 0:
                 return None
             prs = json.loads(result.stdout or "[]")
-            issue_str = f"#{issue_number}"
+            reference = re.compile(rf"(?<![\w.-])(?:{re.escape(owner + '/' + repo)})?#{issue_number}\b", re.I)
             for pr in prs:
-                title = (pr.get("title") or "").lower()
-                # Match PRs that reference this issue number in title
-                if issue_str in title or f"fix {issue_str}" in title or f"fixes {issue_str}" in title or f"close {issue_str}" in title or f"closes {issue_str}" in title or f"resolve {issue_str}" in title:
+                if reference.search(pr.get("title") or ""):
                     return pr.get("url", f"PR #{pr.get('number')}")
         except Exception:
             pass
