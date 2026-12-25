@@ -442,10 +442,10 @@ class Scanner:
         return total_indexed
 
     async def _build_star_shards(self, min_stars: int, total_repos: int) -> list[tuple]:
-        """Build star range shards so each has <1000 repos.
+        """Build disjoint star ranges targeting fewer than 1000 repos each.
 
         Recursively splits ranges until every shard is under the GitHub
-        search API's 1000-result cap.
+        search API's 1000-result cap or cannot be split further.
         """
         COUNT_QUERY = 'query($q:String!){search(type:REPOSITORY,query:$q,first:1){repositoryCount}}'
 
@@ -464,7 +464,7 @@ class Scanner:
         async def split(lo, hi, depth=0):
             """Recursively split until each shard has <950 repos."""
             c = await count_range(lo, hi)
-            if c <= 950 or (hi is not None and hi - lo <= 1) or depth > 15:
+            if c <= 950 or (hi is not None and hi == lo) or depth > 15:
                 return [(lo, hi)]
 
             if hi is None:
@@ -490,12 +490,13 @@ class Scanner:
 
         # Each range between consecutive boundaries
         for i in range(len(boundaries) - 1):
-            hi = boundaries[i]
+            # Both endpoints of a GitHub stars:lo..hi search are inclusive.
+            hi = boundaries[i] - 1
             lo = boundaries[i + 1]
             shards = await split(lo, hi)
             all_shards.extend(shards)
 
-        print(f"  Built {len(all_shards)} shards (verified each <1000 repos)", flush=True)
+        print(f"  Built {len(all_shards)} star range shards", flush=True)
         return all_shards
 
     async def _scan_repos_shard(self, conn, query_str: str) -> int:
